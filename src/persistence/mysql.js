@@ -11,6 +11,7 @@ const {
     MYSQL_PASSWORD_FILE: PASSWORD_FILE,
     MYSQL_DB: DB,
     MYSQL_DB_FILE: DB_FILE,
+    MYSQL_SSL_CA_FILE: SSL_CA_FILE,
 } = process.env;
 
 let pool;
@@ -35,6 +36,11 @@ async function init() {
         password,
         database,
         charset: 'utf8mb4',
+        // Connect over TLS and verify the server against this CA bundle,
+        // such as the Amazon RDS CA bundle.
+        ssl: SSL_CA_FILE
+            ? { ca: fs.readFileSync(SSL_CA_FILE), rejectUnauthorized: true }
+            : undefined,
     });
 
     return new Promise((acc, rej) => {
