@@ -26,8 +26,20 @@ on:
         description: 'Name of the application or environment to delete'
         type: string
         required: true
+      approved_deployment_id:
+        type: string
+        required: false
+      approved_run_id:
+        type: string
+        required: false
+      approved_run_attempt:
+        type: string
+        required: false
+      approved_force_proof:
+        type: string
+        required: false
       force:
-        description: 'Force the delete even if resources are stuck in a non-terminal state (may orphan external resources)'
+        description: 'Force the delete past a resource stuck in a non-terminal state or a failed recipe deployment Radius cannot inventory (may orphan external resources)'
         type: boolean
         required: false
         default: false
@@ -40,6 +52,8 @@ permissions:
   # its last deployment, so the canvas Deployed graph does not keep rendering a
   # deployment that no longer exists.
   actions: write
+  checks: read
+  deployments: read
 
 concurrency:
   group: radius-routes-gateway-${{ github.repository }}
@@ -68,6 +82,28 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Refuse changed guarded provider
+        if: ${{ (inputs.approved_deployment_id != '' || inputs.approved_run_id != '') && vars.AZURE_CLIENT_ID == '' }}
+        run: |
+          echo '::error::The selected environment is no longer configured for Azure.'
+          exit 1
+
+      - name: Validate declared application identity
+        id: identity
+        if: ${{ inputs.resource_type == 'application' }}
+        uses: radius-project/ai-extensions/.github/extension/actions/validate-deployment-identity@13c1549120156663cbc25e7a2e7fe6a12fc1261a
+        with:
+          kind: delete
+          application: ${{ inputs.name }}
+          app-file: ''
+          environment: ${{ inputs.environment }}
+          approved-deployment-id: ${{ inputs.approved_deployment_id }}
+          approved-run-id: ${{ inputs.approved_run_id }}
+          approved-run-attempt: ${{ inputs.approved_run_attempt }}
+          approved-force-proof: ${{ inputs.approved_force_proof }}
+          force-delete: ${{ inputs.force }}
+          github-token: ${{ github.token }}
 
       - name: Azure Login (OIDC)
         if: ${{ vars.AZURE_CLIENT_ID != '' }}
@@ -123,7 +159,9 @@ jobs:
             --file "$RADIUS_TARGET_KUBECONFIG"
 
       - name: Set up control plane
-        uses: radius-project/ai-extensions/.github/extension/actions/setup-control-plane@ac8db4177c958fad8c063458980af0373618f064
+        uses: radius-project/ai-extensions/.github/extension/actions/setup-control-plane@13c1549120156663cbc25e7a2e7fe6a12fc1261a
+        with:
+          release-override: ${{ vars.RADIUS_RELEASE_OVERRIDE }}
 
       - name: Project cloud OIDC tokens into Radius pods
         env:
@@ -186,7 +224,7 @@ jobs:
 
       - name: Restore Radius state
         id: restore-state
-        uses: radius-project/ai-extensions/.github/extension/actions/restore-state@ac8db4177c958fad8c063458980af0373618f064
+        uses: radius-project/ai-extensions/.github/extension/actions/restore-state@13c1549120156663cbc25e7a2e7fe6a12fc1261a
         with:
           namespace: ${{ vars.KUBERNETES_NAMESPACE || 'default' }}
 
@@ -209,7 +247,7 @@ jobs:
           echo "✅ Cloud credentials registered with Radius."
 
       - name: Delete Radius resource
-        uses: radius-project/ai-extensions/.github/extension/actions/delete-resource@ac8db4177c958fad8c063458980af0373618f064
+        uses: radius-project/ai-extensions/.github/extension/actions/delete-resource@13c1549120156663cbc25e7a2e7fe6a12fc1261a
         with:
           resource-type: ${{ inputs.resource_type }}
           name: ${{ inputs.name }}
@@ -218,7 +256,7 @@ jobs:
 
       - name: Discard the deleted application's deployed graph
         if: ${{ inputs.resource_type == 'application' }}
-        uses: radius-project/ai-extensions/.github/extension/actions/discard-deploy-status@ac8db4177c958fad8c063458980af0373618f064
+        uses: radius-project/ai-extensions/.github/extension/actions/discard-deploy-status@13c1549120156663cbc25e7a2e7fe6a12fc1261a
         with:
           environment: ${{ inputs.environment }}
           application: ${{ inputs.name }}
@@ -226,7 +264,7 @@ jobs:
 
       - name: Clean up unused routes Gateway infrastructure
         if: ${{ inputs.resource_type == 'application' }}
-        uses: radius-project/ai-extensions/.github/extension/actions/manage-routes-gateway@ac8db4177c958fad8c063458980af0373618f064
+        uses: radius-project/ai-extensions/.github/extension/actions/manage-routes-gateway@13c1549120156663cbc25e7a2e7fe6a12fc1261a
         with:
           mode: cleanup
           target-kubeconfig: ${{ env.RADIUS_TARGET_KUBECONFIG }}
@@ -238,7 +276,7 @@ jobs:
           exposure: ${{ vars.RADIUS_ROUTES_EXPOSURE }}
 
       - name: Teardown
-        if: always()
-        uses: radius-project/ai-extensions/.github/extension/actions/teardown@ac8db4177c958fad8c063458980af0373618f064
+        if: ${{ always() && (inputs.resource_type != 'application' || steps.identity.outcome == 'success') }}
+        uses: radius-project/ai-extensions/.github/extension/actions/teardown@13c1549120156663cbc25e7a2e7fe6a12fc1261a
         with:
           state-restored: ${{ steps.restore-state.outputs.state-restored }}
